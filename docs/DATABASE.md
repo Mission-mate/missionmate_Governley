@@ -98,7 +98,7 @@ Every table also has: `id` (text, 24-char hex), `created_date`, `updated_date`, 
 | StrategyLevel2 | `strategy_level2_pillars` | 4 |
 | SupportTicket | `support_tickets` | 7 |
 | Tag | `tags` | 3 |
-| User | `users` | 13 |
+| User | `users` | 14 |
 | WhsAction | `whs_actions` | 14 |
 | WhsHazard | `whs_hazards` | 19 |
 | WhsHazardControl | `whs_hazard_controls` | 7 |

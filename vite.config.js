@@ -16,4 +16,11 @@ export default defineConfig({
   build: {
     chunkSizeWarningLimit: 4000,
   },
+  server: {
+    // Local development: the API runs on :8080 (cd server && deno task dev). Same address for the
+    // browser, so the session cookie and the security checks work exactly as in production.
+    proxy: {
+      '/api': { target: process.env.API_URL || 'http://localhost:8080', changeOrigin: false },
+    },
+  },
 });

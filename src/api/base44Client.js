@@ -1,26 +1,21 @@
 /**
- * Drop-in replacement for the Base44 SDK client, built on Supabase.
+ * Drop-in replacement for the Base44 SDK client, now talking to the Missionmate API on AWS.
  *
  * Every screen imports `base44` from here exactly as before:
- *   base44.entities.<Name>.*          -> Postgres tables (supabase/functions/_shared/b44/entities.js)
- *   base44.auth.*                     -> Supabase Auth (email + password, Google, Microsoft Entra ID)
- *   base44.functions.invoke(name, …)  -> Supabase Edge Functions (supabase/functions/<name-with-hyphens>)
- *   base44.integrations.Core.*        -> Supabase Storage + the invokeLLM edge function
- *   base44.users.inviteUser(…)        -> adminUsers edge function
+ *   base44.entities.<Name>.*          -> POST /api/entities/<Name>/<method>   (current organisation)
+ *   base44.auth.*                     -> /api/auth/* (Cognito sign-in page) and /api/org/me
+ *   base44.functions.invoke(name, …)  -> POST /api/functions/<name>           (current organisation)
+ *   base44.integrations.Core.*        -> server functions (files move to S3 in the next step)
+ *   base44.users.inviteUser(…)        -> adminUsers function (adds the person to this organisation)
+ *
+ * Sign-in, registration and password reset happen on the Cognito sign-in page. This app never
+ * handles passwords.
  */
-import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabaseClient';
-import { createEntities, Base44Error, fromPgError, normalizeRecord } from '@b44/entities.js';
+import { Base44Error, normalizeRecord } from '@b44/entities.js';
 import { SCHEMA } from '@b44/schema.generated.js';
-import { functionSlug } from '@b44/functionSlug.js';
+import { api, getCurrentOrg, goToLogin, publicOrgSlug, setCurrentOrg } from './apiClient';
 
-export { supabase };
-
-const origin = () => (typeof window !== 'undefined' ? window.location.origin : '');
-
-async function currentSession() {
-  const { data } = await supabase.auth.getSession();
-  return data?.session || null;
-}
+export { getCurrentOrg, setCurrentOrg };
 
 // ---------------------------------------------------------------------------- functions
 
@@ -32,11 +27,6 @@ async function invoke(name, payload = {}) {
   if (typeof payload === 'string') {
     throw new Error(`Function ${name} must receive an object with named parameters, received: ${payload}`);
   }
-  const session = await currentSession();
-  const headers = {
-    apikey: SUPABASE_ANON_KEY,
-    Authorization: `Bearer ${session?.access_token || SUPABASE_ANON_KEY}`,
-  };
   let body;
   const hasFile = payload && Object.values(payload).some((v) => typeof File !== 'undefined' && v instanceof File);
   if (payload instanceof FormData || hasFile) {
@@ -48,20 +38,13 @@ async function invoke(name, payload = {}) {
         else if (v !== undefined) body.append(k, v);
       }
     }
-  } else {
-    headers['Content-Type'] = 'application/json';
-    body = JSON.stringify(payload ?? {});
-  }
+  } else body = payload ?? {};
 
-  let res;
-  try {
-    // invoke('deleteMeeting') -> /functions/v1/delete-meeting
-    res = await fetch(`${SUPABASE_URL}/functions/v1/${functionSlug(name)}`, { method: 'POST', headers, body });
-  } catch (networkError) {
-    throw Object.assign(new Error(`Network error calling ${name}: ${networkError.message}`), { response: undefined });
-  }
+  // On /join/<org> the organisation is the one in the address, never the one open in this tab.
+  const slug = publicOrgSlug();
+  const path = slug ? `/public/${slug}/functions/${encodeURIComponent(name)}` : `/functions/${encodeURIComponent(name)}`;
+  const res = await api(path, { method: 'POST', body, raw: true, org: !slug });
   const text = await res.text();
-  /** @type {any} */
   let data = text;
   try {
     data = text ? JSON.parse(text) : null;
@@ -69,6 +52,7 @@ async function invoke(name, payload = {}) {
     /* plain text response */
   }
   if (!res.ok) {
+    if (res.status === 401 && !slug) goToLogin('timeout');
     throw Object.assign(new Error(`Request failed with status code ${res.status}`), {
       status: res.status,
       data,
@@ -80,161 +64,159 @@ async function invoke(name, payload = {}) {
 
 // ---------------------------------------------------------------------------- entities
 
-const entities = createEntities({
-  supabase,
-  schema: SCHEMA,
-  hooks: {
-    // Removing a team member deletes their login too, which needs the service role.
-    async deleteRow(entity, id) {
-      if (entity !== 'User') return null;
-      await invoke('adminUsers', { action: 'delete', user_id: id });
-      return { success: true };
+/** RegExp values cannot be sent as JSON: turn { $regex: /x/i } into { $regex: 'x', $options: 'i' }. */
+function serialise(value) {
+  if (value instanceof RegExp) return value.source;
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) return value.map(serialise);
+  if (value && typeof value === 'object' && !(typeof File !== 'undefined' && value instanceof File)) {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k === '$regex' && v instanceof RegExp) {
+        out.$regex = v.source;
+        if (v.flags && !('$options' in value)) out.$options = v.flags.replace(/[^imsx]/g, '');
+      } else out[k] = serialise(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+const METHODS = ['list', 'filter', 'get', 'create', 'bulkCreate', 'update', 'bulkUpdate', 'delete', 'deleteMany', 'updateMany', 'count', 'aggregate', 'upsert'];
+
+function entityHandler(name) {
+  const h = {};
+  for (const method of METHODS) {
+    h[method] = async (...args) => {
+      const res = await api(`/entities/${encodeURIComponent(name)}/${method}`, { method: 'POST', body: { args: serialise(args) } });
+      return res?.data ?? null;
+    };
+  }
+  // Live updates come back in the next step (AWS AppSync). Until then screens refresh on their own.
+  h.subscribe = () => () => {};
+  h.importEntities = async () => {
+    throw new Base44Error('importEntities is not available', 501, 'NOT_SUPPORTED', {});
+  };
+  return h;
+}
+
+const entityCache = new Map();
+const entities = new Proxy(
+  {},
+  {
+    get(_t, name) {
+      if (typeof name !== 'string' || name === 'then' || name.startsWith('_')) return undefined;
+      if (!SCHEMA[name]) throw new Error(`Unknown entity "${name}". Add schema/entities/${name}.jsonc and run npm run db:generate.`);
+      if (!entityCache.has(name)) entityCache.set(name, entityHandler(name));
+      return entityCache.get(name);
     },
+    has: (_t, name) => typeof name === 'string' && name in SCHEMA,
+    ownKeys: () => Object.keys(SCHEMA),
+    getOwnPropertyDescriptor: (_t, name) => (name in SCHEMA ? { enumerable: true, configurable: true } : undefined),
   },
-});
+);
 
 // ---------------------------------------------------------------------------- auth
 
-const authError = (error, fallback) =>
-  new Base44Error(error?.message || fallback, error?.status || 400, error?.code, { message: error?.message || fallback });
+const notHere = (what) =>
+  new Base44Error(`${what} now happens on the Missionmate sign-in page.`, 400, 'USE_SIGN_IN_PAGE', { message: what });
 
-const PROVIDERS = { google: 'google', microsoft: 'azure', azure: 'azure', sso: 'azure', apple: 'apple', facebook: 'facebook' };
+/** Starts sign-in on the Cognito page. `next` = where to go afterwards (a path in this app). */
+export function startSignIn(next = '/', loginHint) {
+  const target = `/select-organization${next && next !== '/' ? `?next=${encodeURIComponent(next)}` : ''}`;
+  const params = new URLSearchParams({ return_to: target });
+  if (loginHint) params.set('login_hint', loginHint);
+  window.location.assign(`/api/auth/login?${params}`);
+}
 
 const auth = {
-  /** The signed-in team member (row from public.users), like Base44 auth.me(). */
+  /** The signed-in person's team-member record in the current organisation (like Base44 auth.me()). */
   async me() {
-    const session = await currentSession();
-    if (!session) throw new Base44Error('Authentication required', 401, 'UNAUTHENTICATED', { extra_data: { reason: 'auth_required' } });
-    const { data, error, status } = await supabase.from('users').select('*').eq('id', session.user.id).maybeSingle();
-    if (error) throw fromPgError(error, status);
-    if (!data) {
-      throw new Base44Error('User not registered for this app', 403, 'user_not_registered', {
-        extra_data: { reason: 'user_not_registered' },
-      });
+    if (!getCurrentOrg()) {
+      throw new Base44Error('Choose an organisation first', 409, 'no_org', { extra_data: { reason: 'no_org' } });
     }
-    if (data.status === 'pending' || data.status === 'suspended') {
-      // Signed up on their own (waiting for an admin) or suspended: show "Access Restricted".
-      throw new Base44Error('Your account is waiting for an administrator to give you access', 403, 'user_not_registered', {
-        extra_data: { reason: 'user_not_registered' },
-      });
-    }
-    return { ...normalizeRecord(data), email: data.email || session.user.email };
+    const data = await api('/org/me');
+    return normalizeRecord(data);
+  },
+
+  /** The platform account (email, name) and the organisations this person can open. */
+  async account() {
+    return api('/me', { org: false });
   },
 
   async isAuthenticated() {
-    return !!(await currentSession());
+    try {
+      await api('/session', { org: false, onUnauthorized: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   async updateMe(patch) {
-    const session = await currentSession();
-    if (!session) throw new Base44Error('Authentication required', 401, 'UNAUTHENTICATED', {});
-    return entities.User.update(session.user.id, patch);
+    const me = await auth.me();
+    return entities.User.update(me.id, patch);
   },
 
-  async loginViaEmailPassword(email, password) {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw authError(error, 'Invalid email or password');
-    return { access_token: data.session?.access_token, user: data.user };
+  async loginViaEmailPassword() {
+    startSignIn('/');
+  },
+  async loginWithProvider(_provider, fromUrl = '/') {
+    startSignIn(fromUrl || '/');
+  },
+  async register() {
+    throw notHere('Creating an account');
+  },
+  async verifyOtp() {
+    throw notHere('Email verification');
+  },
+  async resendOtp() {
+    throw notHere('Email verification');
+  },
+  async resetPasswordRequest() {
+    throw notHere('Password reset');
+  },
+  async resetPassword() {
+    throw notHere('Password reset');
   },
 
-  /** provider: 'google' | 'microsoft' (Microsoft Entra ID / Azure AD) */
-  async loginWithProvider(provider, fromUrl = '/') {
-    const p = PROVIDERS[provider] || provider;
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: p,
-      options: {
-        redirectTo: new URL(fromUrl || '/', origin()).href,
-        // Entra ID only returns the email address when the "email" scope is asked for.
-        ...(p === 'azure' ? { scopes: 'email' } : {}),
-      },
-    });
-    if (error) throw authError(error, 'Could not start sign-in');
-  },
-
-  async register({ email, password, full_name }) {
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: { emailRedirectTo: `${origin()}/`, ...(full_name ? { data: { full_name } } : {}) },
-    });
-    if (error) throw authError(error, 'Registration failed');
-    // When "Confirm email" is turned off in Supabase there is a session straight away.
-    return { user: data.user, session: data.session, access_token: data.session?.access_token || null };
-  },
-
-  /** The 6-digit code from the sign-up email. */
-  async verifyOtp({ email, otpCode }) {
-    let res = await supabase.auth.verifyOtp({ email, token: otpCode, type: 'signup' });
-    if (res.error) res = await supabase.auth.verifyOtp({ email, token: otpCode, type: 'email' });
-    if (res.error) throw authError(res.error, 'Invalid verification code');
-    return { access_token: res.data.session?.access_token || null, user: res.data.user };
-  },
-
-  async resendOtp(email) {
-    const { error } = await supabase.auth.resend({ type: 'signup', email, options: { emailRedirectTo: `${origin()}/` } });
-    if (error) throw authError(error, 'Failed to resend code');
-  },
-
-  async resetPasswordRequest(email) {
-    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${origin()}/reset-password` });
-    if (error) throw authError(error, 'Could not send the reset email');
-  },
-
-  /**
-   * Called on /reset-password after the user opened the link from the email.
-   * resetToken is the token_hash from the email link (works on any device), or
-   * "supabase-recovery" when Supabase already signed the user in from the link.
-   * type is "recovery" (forgot password) or "invite" (invited member picks a password).
-   */
-  async resetPassword({ resetToken, newPassword, type = 'recovery' }) {
-    let session = await currentSession();
-    if (resetToken && resetToken !== 'supabase-recovery') {
-      const { data, error } = await supabase.auth.verifyOtp({ token_hash: resetToken, type: type === 'invite' ? 'invite' : 'recovery' });
-      // A second try (e.g. after a too-short password) re-uses the session from the first one.
-      if (!error) session = data.session;
-      else if (!session) throw authError(error, 'This reset link has expired. Please request a new one.');
+  /** Ends the session on the server, then signs out of the Cognito page too. */
+  async logout(reason) {
+    let url = '/login';
+    try {
+      const res = await api('/auth/logout', { method: 'POST', org: false, onUnauthorized: 'ignore' });
+      if (res?.logout_url) url = res.logout_url;
+    } catch {
+      /* already signed out */
     }
-    if (!session) {
-      throw new Base44Error('This reset link has expired. Please request a new one.', 401, 'RESET_EXPIRED', {});
+    setCurrentOrg(null);
+    try {
+      if (reason) sessionStorage.setItem('mm_logout_reason', reason);
+    } catch {
+      /* ignore */
     }
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
-    if (error) throw authError(error, 'Failed to reset password');
-    await supabase.auth.signOut();
+    if (typeof window !== 'undefined') window.location.assign(url);
   },
 
-  /** Signs out and goes to the login page (Base44 also always redirected). */
-  async logout() {
-    await supabase.auth.signOut().catch(() => {});
-    if (typeof window !== 'undefined') window.location.href = '/login';
+  redirectToLogin(fromUrl) {
+    if (typeof window === 'undefined') return;
+    let next = '/';
+    try {
+      const u = new URL(fromUrl || window.location.href, window.location.origin);
+      next = u.origin === window.location.origin ? u.pathname + u.search : '/';
+    } catch {
+      /* default */
+    }
+    window.location.assign(`/login${next !== '/' ? `?next=${encodeURIComponent(next)}` : ''}`);
   },
 
-  redirectToLogin() {
-    if (typeof window !== 'undefined') window.location.href = '/login';
-  },
-
-  // Supabase stores and refreshes the session itself; kept so old calls don't break.
   setToken() {},
 };
 
 // ---------------------------------------------------------------------------- storage + AI
 
-const safeName = (name) => (name || 'file').replace(/[^A-Za-z0-9._-]+/g, '_').slice(-120);
-const newPath = (file) => {
-  const d = new Date();
-  const id = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`).slice(0, 13);
-  return `uploads/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${id}-${safeName(file?.name)}`;
-};
-
-async function upload(bucket, file) {
-  if (!file) throw new Base44Error('No file given', 400, 'NO_FILE', {});
-  const path = newPath(file);
-  const { error } = await supabase.storage.from(bucket).upload(path, file, {
-    contentType: file.type || 'application/octet-stream',
-    upsert: false,
-  });
-  if (error) throw new Base44Error(error.message || 'Upload failed', error.statusCode ? Number(error.statusCode) : 400, 'UPLOAD_FAILED', {});
-  return path;
-}
+const filesNotYet = () =>
+  new Base44Error('File uploads are being moved to the new storage and are not available yet.', 503, 'FILES_NOT_READY', {});
 
 /** "private-files/uploads/…" -> { bucket, path } */
 export function parseFileUri(uri) {
@@ -244,34 +226,22 @@ export function parseFileUri(uri) {
 }
 
 const Core = {
-  /** Public file (logos, pictures). Returns { file_url } — a permanent public link. */
-  async UploadFile({ file }) {
-    const path = await upload('public-files', file);
-    const { data } = supabase.storage.from('public-files').getPublicUrl(path);
-    return { file_url: data.publicUrl };
+  async UploadFile() {
+    throw filesNotYet();
   },
-
-  /** Private file. Returns { file_uri } to keep on the record; open it with CreateFileSignedUrl. */
-  async UploadPrivateFile({ file }) {
-    const path = await upload('private-files', file);
-    return { file_uri: `private-files/${path}` };
+  async UploadPrivateFile() {
+    throw filesNotYet();
   },
-
-  async CreateFileSignedUrl({ file_uri, expires_in = 300 }) {
-    const { bucket, path } = parseFileUri(file_uri);
-    const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, Number(expires_in) || 300);
-    if (error) throw new Base44Error(error.message || 'Could not create a link', 400, 'SIGNED_URL_FAILED', {});
-    return { signed_url: data.signedUrl };
+  async CreateFileSignedUrl() {
+    throw filesNotYet();
   },
-
-  /** AI call through the invokeLLM edge function. Returns text, or an object when response_json_schema is given. */
+  /** AI call through the invokeLLM server function. Returns text, or an object when response_json_schema is given. */
   async InvokeLLM(params) {
     const res = await invoke('invokeLLM', params);
     return res.data?.result;
   },
-
   async SendEmail() {
-    throw new Base44Error('Emails are sent from edge functions, not from the browser', 400, 'NOT_SUPPORTED', {});
+    throw new Base44Error('Emails are sent from server functions, not from the browser', 400, 'NOT_SUPPORTED', {});
   },
 };
 
@@ -283,13 +253,12 @@ export const base44 = {
   functions: { invoke },
   integrations: { Core },
   users: {
-    /** Sends a Supabase invite email. profile: optional { first_name, last_name }. */
+    /** Adds the person to the current organisation and emails them. profile: optional { first_name, last_name }. */
     async inviteUser(email, role = 'user', profile = {}) {
-      const res = await invoke('adminUsers', { action: 'invite', email, role, ...profile, redirect_to: `${origin()}/` });
+      const res = await invoke('adminUsers', { action: 'invite', email, role, ...profile });
       return res.data;
     },
   },
-  // Base44 analytics/log helpers are not used any more; kept as no-ops so nothing crashes.
   appLogs: { async logUserInApp() {} },
   analytics: { track() {} },
 };

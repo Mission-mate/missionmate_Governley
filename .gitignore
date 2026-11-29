@@ -35,3 +35,6 @@ supabase/.branches
 supabase/.temp
 supabase/functions/.env
 !.env.example
+
+# Super admin panel build
+dist-admin

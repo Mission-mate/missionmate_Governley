@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/components/ui/use-toast';
 import SectionCard from '@/components/shared/SectionCard';
+import { getCurrentOrg } from '@/api/apiClient';
 
 const CONFIG_KEY = 'membership_form_domain';
 
@@ -46,7 +47,8 @@ export default function ShareFormModal({ isOpen = true, onClose }) {
     })();
   }, [detectedOrigin]);
 
-  const publicUrl = `${domain || detectedOrigin}/join`;
+  // Each organisation has its own public form address: /join/<organisation short name>.
+  const publicUrl = `${domain || detectedOrigin}/join/${getCurrentOrg()?.slug || ''}`;
   const iframeSnippet = `<iframe src="${publicUrl}" width="100%" height="800" frameborder="0" style="border:0;" title="Membership Application"></iframe>`;
 
   const copy = (value, label) => {

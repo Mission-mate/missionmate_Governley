@@ -1,0 +1,41 @@
+# Runs on every pull request and push: all tests + both builds.
+# The server tests need a real Postgres (row level security is part of what they check).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_PG_ADMIN_URL: postgres://postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.x
+      - run: npm ci
+      - run: npm test
+      - name: Server tests (organisation isolation, sessions, sign-in, CSRF, functions)
+        working-directory: server
+        run: deno task test
+      - run: npm run build
+      - run: npm run build:admin

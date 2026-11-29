@@ -82,6 +82,8 @@ const USER_BUILTIN = {
   full_name: { type: 'string', description: 'Display name' },
   phone: { type: 'string', description: 'Phone number (My Profile)' },
   theme: { type: 'string', description: 'Appearance preference: light / dark / system' },
+  // Multi-organisation version (server/db/tenant-src/core.sql): owners are admins who can manage other admins.
+  is_owner: { type: 'boolean', description: 'Organisation owner (set by a super admin or another owner)' },
 };
 
 // ---------------------------------------------------------------- read entities

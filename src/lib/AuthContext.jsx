@@ -1,44 +1,85 @@
-import React, { createContext, useState, useContext, useEffect, useCallback, useRef } from 'react';
-import { base44, supabase } from '@/api/base44Client';
+import React, { createContext, useState, useContext, useEffect, useCallback } from 'react';
+import { base44, getCurrentOrg, setCurrentOrg } from '@/api/base44Client';
+import { api } from '@/api/apiClient';
+import { queryClientInstance } from '@/lib/query-client';
 
 const AuthContext = createContext();
 
+const PICKER = '/select-organization';
+const onPicker = () => typeof window !== 'undefined' && window.location.pathname.startsWith(PICKER);
+const openedKey = (orgId) => `mm_opened:${orgId}`;
+
 /**
- * Sign-in state for the whole app, now backed by Supabase Auth.
- * Exposes the same values the Base44 version did, so the rest of the app is unchanged.
+ * Sign-in state for the whole app.
+ *
+ *  account        the platform account { user: { id, email, full_name }, organizations, last_org_id }
+ *  currentOrg     the organisation open in this browser tab (each tab can have its own)
+ *  user           the person's team-member record in currentOrg (same shape as before: role, status, …)
+ *
+ * Values the rest of the app already used (user, isAuthenticated, isLoadingAuth, authError, logout, …)
+ * keep their meaning, so existing screens are unchanged.
  */
 export const AuthProvider = ({ children }) => {
+  const [account, setAccount] = useState(null);
+  const [currentOrg, setOrg] = useState(() => getCurrentOrg());
   const [user, setUser] = useState(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isLoadingAuth, setIsLoadingAuth] = useState(true);
   const [authError, setAuthError] = useState(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const lastUserId = useRef(null);
+  const [needsOrgChoice, setNeedsOrgChoice] = useState(false);
 
   const checkUserAuth = useCallback(async () => {
     setIsLoadingAuth(true);
     try {
-      const currentUser = await base44.auth.me();
-      lastUserId.current = currentUser.id;
-      // Once per browser tab: record last_login and turn an invited member into an active one.
-      const flag = `touch_login:${currentUser.id}`;
-      if (!sessionStorage.getItem(flag)) {
-        sessionStorage.setItem(flag, '1');
-        supabase.rpc('touch_login').then(() => {}, () => {});
+      let acc;
+      try {
+        acc = await api('/me', { org: false, onUnauthorized: 'ignore' });
+      } catch (e) {
+        if (e?.status === 401) {
+          setAccount(null);
+          setUser(null);
+          setIsAuthenticated(false);
+          setAuthError(null);
+          return;
+        }
+        throw e;
       }
-      setUser(currentUser);
+      setAccount(acc);
       setIsAuthenticated(true);
+      const orgs = acc.organizations || [];
+
+      // The organisation for this tab: the one already open here, else a sensible default.
+      let org = getCurrentOrg();
+      if (org) org = orgs.find((o) => o.id === org.id) || null;
+      if (!org && !onPicker()) {
+        if (orgs.length === 1) org = orgs[0];
+        else if (acc.last_org_id) org = orgs.find((o) => o.id === acc.last_org_id) || null;
+      }
+      setCurrentOrg(org);
+      setOrg(org);
+      if (!org) {
+        setUser(null);
+        setNeedsOrgChoice(true);
+        setAuthError(null);
+        return;
+      }
+      setNeedsOrgChoice(false);
+
+      // Once per tab and organisation: record last_login and turn "invited" into "active".
+      if (!sessionStorage.getItem(openedKey(org.id))) {
+        await api(`/orgs/${org.id}/open`, { method: 'POST', org: false });
+        sessionStorage.setItem(openedKey(org.id), '1');
+      }
+      setUser(await base44.auth.me());
       setAuthError(null);
     } catch (error) {
       setUser(null);
-      setIsAuthenticated(false);
-      if (error?.code === 'user_not_registered') {
-        setAuthError({ type: 'user_not_registered', message: 'User not registered for this app' });
-      } else if (error?.status && error.status !== 401) {
-        console.error('User auth check failed:', error);
-        setAuthError({ type: 'unknown', message: error.message || 'Failed to load your account' });
+      if (error?.code === 'user_not_registered' || error?.status === 403) {
+        setAuthError({ type: 'user_not_registered', message: 'You do not have access to this organisation' });
       } else {
-        setAuthError(null); // simply signed out — ProtectedRoute sends them to /login
+        console.error('User auth check failed:', error);
+        setAuthError({ type: 'unknown', message: error?.message || 'Failed to load your account' });
       }
     } finally {
       setIsLoadingAuth(false);
@@ -50,25 +91,6 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     checkUserAuth();
-    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
-      const id = session?.user?.id || null;
-      // A different person signed in (e.g. in another tab). Re-load the user, outside the
-      // auth callback as Supabase recommends. Token refreshes for the same user are ignored,
-      // so open pages are never unmounted.
-      if (event === 'SIGNED_IN' && id && lastUserId.current && id !== lastUserId.current) {
-        lastUserId.current = id;
-        setTimeout(() => checkUserAuth(), 0);
-      }
-      if (event === 'SIGNED_OUT') {
-        lastUserId.current = null;
-        setUser(null);
-        setIsAuthenticated(false);
-      }
-      if (event === 'PASSWORD_RECOVERY' && window.location.pathname !== '/reset-password') {
-        window.location.assign('/reset-password?recovery=1');
-      }
-    });
-    return () => sub?.subscription?.unsubscribe();
   }, [checkUserAuth]);
 
   // Re-reads the signed-in user without the app-wide loading state, so the
@@ -77,10 +99,22 @@ export const AuthProvider = ({ children }) => {
     setUser(await base44.auth.me());
   };
 
-  const logout = () => {
+  /** Opens an organisation in this tab (from the picker or the profile menu). */
+  const openOrganization = async (org, next = '/') => {
+    setCurrentOrg(org);
+    sessionStorage.removeItem(openedKey(org.id));
+    await api(`/orgs/${org.id}/open`, { method: 'POST', org: false });
+    sessionStorage.setItem(openedKey(org.id), '1');
+    queryClientInstance.clear(); // nothing from the previous organisation stays in memory
+    const safeNext = typeof next === 'string' && next.startsWith('/') && !next.startsWith('//') ? next : '/';
+    window.location.assign(safeNext);
+  };
+
+  const logout = (reason) => {
     setUser(null);
     setIsAuthenticated(false);
-    base44.auth.logout();
+    queryClientInstance.clear();
+    base44.auth.logout(reason);
   };
 
   const navigateToLogin = () => {
@@ -91,6 +125,10 @@ export const AuthProvider = ({ children }) => {
     <AuthContext.Provider
       value={{
         user,
+        account,
+        organizations: account?.organizations || [],
+        currentOrg,
+        needsOrgChoice,
         isAuthenticated,
         isLoadingAuth,
         isLoadingPublicSettings: false,
@@ -102,6 +140,7 @@ export const AuthProvider = ({ children }) => {
         checkUserAuth,
         refreshUser,
         checkAppState,
+        openOrganization,
       }}
     >
       {children}

@@ -1,5 +1,11 @@
 # Missionmate (Governley) — Supabase + Vercel version
 
+> **Moving to AWS, multi-organisation (branch `feature/multi-org-aws`).** The new version runs on AWS with
+> many organisations, each with its own database schema, a super admin panel (`admin/`), Cognito sign-in,
+> a 15-minute inactivity timeout, and one API server (`server/`). Start with
+> [docs/AWS_SETUP.md](docs/AWS_SETUP.md) and [server/README.md](server/README.md).
+> The Supabase + Vercel instructions below describe the current single-organisation site.
+
 This is the Missionmate governance app, moved out of Base44.
 
 - **Frontend:** React + Vite (the same screens as before) → hosted on **Vercel**

@@ -2497,6 +2497,7 @@ export const SCHEMA = {
       "full_name": "text",
       "phone": "text",
       "theme": "text",
+      "is_owner": "boolean",
       "first_name": "text",
       "last_name": "text",
       "avatar_url": "text",

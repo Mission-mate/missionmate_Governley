@@ -12,11 +12,10 @@ import PageBoundary from '@/components/shared/states/PageBoundary';
 import LocalDayProvider from '@/components/LocalDayProvider';
 import NavigationGuard from '@/components/NavigationGuard';
 import GlobalTitleTooltip from '@/components/shared/GlobalTitleTooltip';
-// Auth pages
+// Auth pages (creating an account and password reset are on the Cognito sign-in page)
 import Login from '@/pages/Login';
-import Register from '@/pages/Register';
-import ForgotPassword from '@/pages/ForgotPassword';
-import ResetPassword from '@/pages/ResetPassword';
+import SelectOrganization from '@/pages/SelectOrganization';
+import IdleTimeout from '@/components/IdleTimeout';
 
 // Layout
 import AppLayout from '@/components/layout/AppLayout';
@@ -80,11 +79,12 @@ import Conversations from '@/pages/modules/Conversations';
 const AuthenticatedApp = () => {
   const { isLoadingAuth, isLoadingPublicSettings, authError, navigateToLogin } = useAuth();
 
-  // Public, no-login membership form — render directly, bypassing auth gating.
-  if (typeof window !== 'undefined' && window.location.pathname === '/join') {
+  // Public, no-login membership form of one organisation (/join/<org-short-name>) — no sign-in needed.
+  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/join')) {
     return (
       <Routes>
-        <Route path="/join" element={<PublicMembershipForm />} />
+        <Route path="/join/:orgSlug" element={<PublicMembershipForm />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     );
   }
@@ -107,15 +107,15 @@ const AuthenticatedApp = () => {
   }
 
   return (
+    <>
+    <IdleTimeout />
     <Routes>
-      {/* Public, no-login membership form */}
-      <Route path="/join" element={<PublicMembershipForm />} />
-
       {/* Auth routes */}
       <Route path="/login" element={<Login />} />
-      <Route path="/register" element={<Register />} />
-      <Route path="/forgot-password" element={<ForgotPassword />} />
-      <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/select-organization" element={<SelectOrganization />} />
+      <Route path="/register" element={<Navigate to="/login" replace />} />
+      <Route path="/forgot-password" element={<Navigate to="/login" replace />} />
+      <Route path="/reset-password" element={<Navigate to="/login" replace />} />
 
       {/* Protected routes with layout */}
       <Route element={<ProtectedRoute unauthenticatedElement={<Navigate to="/login" replace />} />}>
@@ -188,6 +188,7 @@ const AuthenticatedApp = () => {
 
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </>
   );
 };
 

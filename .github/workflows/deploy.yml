@@ -1,0 +1,95 @@
+# Deploys to AWS. Run it by hand (Actions -> Deploy -> Run workflow) and choose dev or prod.
+# Every value comes from the GitHub "environment" (Settings -> Environments -> dev / prod),
+# see docs/AWS_SETUP.md step 12. GitHub signs in to AWS with OIDC: no AWS keys are stored here.
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Where to deploy
+        type: choice
+        options: [dev, prod]
+        default: dev
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }} # protect "prod" with required reviewers in GitHub
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+      ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+      ECS_TASK_FAMILY: ${{ vars.ECS_TASK_FAMILY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # ---------------------------------------------------------------- API image
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and push the API image (ARM64)
+        run: |
+          IMAGE="${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${GITHUB_SHA}"
+          docker buildx build --platform linux/arm64 -f server/Dockerfile -t "$IMAGE" --push .
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: New task definition with this image
+        run: |
+          aws ecs describe-task-definition --task-definition "$ECS_TASK_FAMILY" --query taskDefinition > td.json
+          jq --arg img "$IMAGE" '.containerDefinitions[0].image = $img
+            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' td.json > td-new.json
+          TD_ARN=$(aws ecs register-task-definition --cli-input-json file://td-new.json --query taskDefinition.taskDefinitionArn --output text)
+          echo "TD_ARN=$TD_ARN" >> "$GITHUB_ENV"
+
+      # ---------------------------------------------------------------- database changes first
+      - name: Run database migrations (one-off task)
+        run: |
+          NET=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+                --query 'services[0].networkConfiguration' --output json)
+          TASK=$(aws ecs run-task --cluster "$ECS_CLUSTER" --launch-type FARGATE --task-definition "$TD_ARN" \
+                --network-configuration "$NET" \
+                --overrides '{"containerOverrides":[{"name":"api","command":["deno","run","--allow-net","--allow-env","--allow-read=/app","--config","deno.json","scripts/migrate.ts"]}]}' \
+                --query 'tasks[0].taskArn' --output text)
+          aws ecs wait tasks-stopped --cluster "$ECS_CLUSTER" --tasks "$TASK"
+          CODE=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$TASK" --query 'tasks[0].containers[0].exitCode' --output text)
+          echo "migration exit code: $CODE"
+          test "$CODE" = "0"
+
+      - name: Roll out the API
+        run: |
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" --task-definition "$TD_ARN" > /dev/null
+          aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
+
+      # ---------------------------------------------------------------- websites
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run build:admin
+      - name: Upload the website and the admin panel
+        run: |
+          # Files with a hash in the name can be cached for a year; index.html never.
+          aws s3 sync dist/ "s3://${{ vars.APP_BUCKET }}/" --delete --exclude index.html --cache-control "public,max-age=31536000,immutable"
+          aws s3 cp dist/index.html "s3://${{ vars.APP_BUCKET }}/index.html" --cache-control "no-cache"
+          aws s3 sync dist-admin/ "s3://${{ vars.ADMIN_BUCKET }}/" --delete --exclude index.html --cache-control "public,max-age=31536000,immutable"
+          aws s3 cp dist-admin/index.html "s3://${{ vars.ADMIN_BUCKET }}/index.html" --cache-control "no-cache"
+          aws cloudfront create-invalidation --distribution-id "${{ vars.APP_DISTRIBUTION_ID }}" --paths "/index.html" > /dev/null
+          aws cloudfront create-invalidation --distribution-id "${{ vars.ADMIN_DISTRIBUTION_ID }}" --paths "/index.html" > /dev/null
