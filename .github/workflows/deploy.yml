@@ -1,29 +1,33 @@
-# Deploys to AWS. Run it by hand (Actions -> Deploy -> Run workflow) and choose dev or prod.
+# Deploys to AWS.
+#   push to branch "dev"  -> dev  environment (test site)
+#   push to branch "prod" -> prod environment (live site)
+# You can also re-run it by hand: Actions -> Deploy -> Run workflow, and pick the dev or prod branch.
+# The branch name IS the environment, so code from any other branch can never reach prod.
 # Every value comes from the GitHub "environment" (Settings -> Environments -> dev / prod),
-# see docs/AWS_SETUP.md step 12. GitHub signs in to AWS with OIDC: no AWS keys are stored here.
+# see docs/AWS_SETUP.md step 11. GitHub signs in to AWS with OIDC: no AWS keys are stored here.
+# Nothing runs until the repository variable DEPLOY_ENABLED is "true" (set it once AWS is ready).
 name: Deploy
 
 on:
+  push:
+    branches: [dev, prod]
   workflow_dispatch:
-    inputs:
-      environment:
-        description: Where to deploy
-        type: choice
-        options: [dev, prod]
-        default: dev
 
 permissions:
   id-token: write
   contents: read
 
 concurrency:
-  group: deploy-${{ inputs.environment }}
+  group: deploy-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   deploy:
+    if: vars.DEPLOY_ENABLED == 'true' && (github.ref_name == 'dev' || github.ref_name == 'prod')
     runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }} # protect "prod" with required reviewers in GitHub
+    # Protect "prod" in GitHub: Settings -> Environments -> prod -> required reviewers
+    # and "Deployment branches: prod only".
+    environment: ${{ github.ref_name }}
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}

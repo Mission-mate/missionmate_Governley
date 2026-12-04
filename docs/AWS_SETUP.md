@@ -368,11 +368,16 @@ in `form-action`. **Recommended:** attach an AWS WAF web ACL that only allows yo
    - `iam:PassRole` on `mm-api-execution` and `mm-api-task`
    - `s3:ListBucket`, `s3:PutObject`, `s3:DeleteObject` on the two buckets
    - `cloudfront:CreateInvalidation` on the two distributions
-3. **GitHub → Settings → Environments → New**: `prod` (add yourself as **required reviewer**) and `dev`. In each, add these **variables**:
+3. **GitHub → Settings → Environments → New**: `prod` (add yourself as **required reviewer**, and set
+   **Deployment branches** to `prod` only) and `dev` (deployment branch `dev` only). In each, add these **variables**:
    `AWS_REGION`, `AWS_DEPLOY_ROLE_ARN`, `ECR_REPOSITORY`, `ECS_CLUSTER`, `ECS_SERVICE`, `ECS_TASK_FAMILY`,
    `APP_BUCKET`, `ADMIN_BUCKET`, `APP_DISTRIBUTION_ID`, `ADMIN_DISTRIBUTION_ID`.
-4. **Actions → Deploy → Run workflow → prod**. It builds the API image, runs the migrations, rolls out the API and
-   uploads both websites.
+4. **GitHub → Settings → Secrets and variables → Actions → Variables** (repository level): add `DEPLOY_ENABLED` = `true`.
+   Until this is set, pushes do not try to deploy.
+5. Branches: **`dev`** = test site, **`prod`** = live site. A push to `dev` deploys dev. To go live, open a pull request
+   `dev → prod`; merging it deploys prod (after your approval). Protect `prod` in **Settings → Branches**: require a pull
+   request, no force push, no deletion. Each deploy builds the API image, runs the migrations, rolls out the API and
+   uploads both websites. You can re-run a deploy from **Actions → Deploy → Run workflow** (pick the branch).
 
 ---
 
