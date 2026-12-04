@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
-import { config, originFor, Realm } from './config.ts';
+import { originFor, Realm } from './config.ts';
 import { securityHeaders } from './security.ts';
 import { authRoutes, sessionRoutes } from './routes/auth.ts';
 import { appRoutes } from './routes/app.ts';
@@ -19,10 +19,10 @@ function hostGuard(realm: Realm) {
   })();
   return async (c: Context, next: Next) => {
     if (expected) {
-      // Deno builds the request URL from the Host header; behind CloudFront the Host header must be
-      // forwarded to the origin (origin request policy "AllViewer…"), see docs/AWS_SETUP.md.
-      const forwarded = config.trustProxy ? c.req.header('x-forwarded-host') : undefined;
-      const host = forwarded || new URL(c.req.url).host;
+      // Deno builds the request URL from the Host header. CloudFront forwards the viewer's Host
+      // (origin request policy "AllViewer…") and only for its own alternate domain names, so it can be
+      // trusted. X-Forwarded-Host is ignored on purpose: a browser or script could send any value.
+      const host = new URL(c.req.url).host;
       if (host !== expected) return c.json({ error: 'not_found' }, 404);
     }
     await next();
