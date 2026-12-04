@@ -49,7 +49,8 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - name: Build and push the API image (ARM64)
         run: |
-          IMAGE="${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${GITHUB_SHA}"
+          # Tags never change (the repository is immutable), so the environment is part of the tag.
+          IMAGE="${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${GITHUB_REF_NAME}-${GITHUB_SHA}"
           docker buildx build --platform linux/arm64 -f server/Dockerfile -t "$IMAGE" --push .
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
 
@@ -77,7 +78,10 @@ jobs:
 
       - name: Roll out the API
         run: |
-          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" --task-definition "$TD_ARN" > /dev/null
+          # The service starts with 0 tasks until the first image exists; after that the count is left alone.
+          DESIRED=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" --query 'services[0].desiredCount' --output text)
+          EXTRA=""; if [ "$DESIRED" = "0" ]; then EXTRA="--desired-count 1"; fi
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" --task-definition "$TD_ARN" $EXTRA > /dev/null
           aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
 
       # ---------------------------------------------------------------- websites
