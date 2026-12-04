@@ -54,9 +54,16 @@ export async function useWebLogin(dbUrl: string) {
     if not exists (select 1 from pg_roles where rolname = 'mm_web_test') then
       create role mm_web_test login noinherit;
     end if; end $$`);
+  await admin.query(`alter role mm_web_test login noinherit password 'mm_web_test_password'`);
   await admin.query('grant anon, authenticated to mm_web_test');
   await admin.end();
   const { closePool } = await import('../src/db.ts');
   await closePool();
-  Deno.env.set('DATABASE_URL_WEB', dbUrl.replace('postgres://postgres@', 'postgres://mm_web_test@'));
+  // Swap the user name and password whatever the admin URL looks like, so the tests can never
+  // run website requests as the (super) admin user by mistake.
+  const web = new URL(dbUrl);
+  web.username = 'mm_web_test';
+  web.password = 'mm_web_test_password';
+  if (web.username !== 'mm_web_test') throw new Error('Could not build the web login URL');
+  Deno.env.set('DATABASE_URL_WEB', web.toString());
 }

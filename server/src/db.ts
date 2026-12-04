@@ -49,9 +49,20 @@ let pool: any = null;
 let webPool: any = null;
 let warned = false;
 
+/**
+ * TLS to the database. On AWS, DB_CA_FILE points at the Amazon RDS certificate bundle baked into the
+ * image, and the server's certificate AND host name are checked (no "trust anything" mode).
+ * Locally (no DB_CA_FILE) the connection string decides.
+ */
+export function dbSsl(): { ca: string; rejectUnauthorized: true } | undefined {
+  const file = Deno.env.get('DB_CA_FILE');
+  return file ? { ca: Deno.readTextFileSync(file), rejectUnauthorized: true } : undefined;
+}
+
 function makePool(url: string, name: string, max: number) {
   const p = new pg.Pool({
     connectionString: url,
+    ssl: dbSsl(),
     max,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,

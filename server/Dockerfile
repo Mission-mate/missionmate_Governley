@@ -9,6 +9,9 @@ COPY supabase/functions ./supabase/functions
 COPY server ./server
 WORKDIR /app/server
 
+# Amazon RDS certificate bundle: the API checks the database server's certificate (DB_CA_FILE).
+ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/server/certs/rds-global-bundle.pem
+
 # Download every dependency at build time (the running container needs no internet for code).
 RUN deno cache --config deno.json main.ts scripts/migrate.ts scripts/add-super-admin.ts scripts/bootstrap-db.ts \
  && deno cache --config deno.json ../supabase/functions/*/index.ts
