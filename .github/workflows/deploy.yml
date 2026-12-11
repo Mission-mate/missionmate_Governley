@@ -50,8 +50,14 @@ jobs:
       - name: Build and push the API image (ARM64)
         run: |
           # Tags never change (the repository is immutable), so the environment is part of the tag.
-          IMAGE="${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${GITHUB_REF_NAME}-${GITHUB_SHA}"
-          docker buildx build --platform linux/arm64 -f server/Dockerfile -t "$IMAGE" --push .
+          TAG="${GITHUB_REF_NAME}-${GITHUB_SHA}"
+          IMAGE="${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${TAG}"
+          # A re-run of the same commit reuses the image that was already built for it.
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$TAG" > /dev/null 2>&1; then
+            echo "Image $TAG already exists - reusing it."
+          else
+            docker buildx build --platform linux/arm64 -f server/Dockerfile -t "$IMAGE" --push .
+          fi
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
 
       - name: New task definition with this image
