@@ -7,6 +7,17 @@ const AuthContext = createContext();
 
 const PICKER = '/select-organization';
 const onPicker = () => typeof window !== 'undefined' && window.location.pathname.startsWith(PICKER);
+
+/** Reads ?open=<organisation id> once and removes it from the address bar. */
+function takeOpenParam() {
+  if (typeof window === 'undefined') return null;
+  const url = new URL(window.location.href);
+  const id = url.searchParams.get('open');
+  if (!id) return null;
+  url.searchParams.delete('open');
+  window.history.replaceState(null, '', url.pathname + (url.search || '') + url.hash);
+  return /^[0-9a-f-]{36}$/i.test(id) ? id : null;
+}
 const openedKey = (orgId) => `mm_opened:${orgId}`;
 
 /**
@@ -52,6 +63,9 @@ export const AuthProvider = ({ children }) => {
       // The organisation for this tab: the one already open here, else a sensible default.
       let org = getCurrentOrg();
       if (org) org = orgs.find((o) => o.id === org.id) || null;
+      // Just accepted an invitation (/?open=<id>): open that organisation.
+      const openId = takeOpenParam();
+      if (openId) org = orgs.find((o) => o.id === openId) || org;
       if (!org && !onPicker()) {
         if (orgs.length === 1) org = orgs[0];
         else if (acc.last_org_id) org = orgs.find((o) => o.id === acc.last_org_id) || null;

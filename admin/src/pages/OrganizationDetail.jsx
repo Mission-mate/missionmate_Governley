@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Loader2, UserPlus } from 'lucide-react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, Loader2, Mail, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -17,7 +17,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { fmtAgo, fmtDate, platform } from '../api';
-import { ErrorNote, Loading, PageHeader, RoleBadge, StatusBadge, useLoad } from '../ui';
+import { ErrorNote, InviteResults, Loading, PageHeader, RoleBadge, StatusBadge, useLoad } from '../ui';
 
 const ACTION_LABEL = {
   'organization.created': 'Organisation created',
@@ -71,15 +71,30 @@ export default function OrganizationDetail() {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('user');
   const [adding, setAdding] = useState(false);
+  const location = useLocation();
+  const navigate = useNavigate();
+  // Invitations just created (from "Create organisation", "Add" or "Resend invite").
+  const [invites, setInvites] = useState(() => location.state?.invites || null);
+  const closeInvites = () => {
+    setInvites(null);
+    if (location.state?.invites) navigate(location.pathname, { replace: true, state: null });
+  };
 
   const run = async (fn) => {
     setActionError(null);
     try {
-      await fn();
+      const res = await fn();
       await reload();
+      return res;
     } catch (e) {
       setActionError(e);
+      return null;
     }
+  };
+
+  const resend = async (m) => {
+    const res = await run(() => platform(`/organizations/${id}/members/${m.id}/resend`, { method: 'POST', body: {} }));
+    if (res) setInvites([{ email: m.email, role: m.role, email_sent: res.email_sent, invite_link: res.invite_link }]);
   };
 
   if (loading && !data) return <Loading />;
@@ -90,9 +105,12 @@ export default function OrganizationDetail() {
   const addMember = async (e) => {
     e.preventDefault();
     setAdding(true);
-    await run(() => platform(`/organizations/${id}/members`, { method: 'POST', body: { email, role } }));
+    const res = await run(() => platform(`/organizations/${id}/members`, { method: 'POST', body: { email, role } }));
     setAdding(false);
-    setEmail('');
+    if (res) {
+      setInvites([{ email: res.member.email, role: res.member.role, email_sent: res.email_sent, invite_link: res.invite_link }]);
+      setEmail('');
+    }
   };
 
   return (
@@ -189,6 +207,11 @@ export default function OrganizationDetail() {
                   <TableCell><StatusBadge status={m.status} /></TableCell>
                   <TableCell className="text-muted-foreground">{fmtAgo(m.last_seen_at)}</TableCell>
                   <TableCell className="text-right space-x-2">
+                    {m.status === 'invited' && org.status === 'active' && (
+                      <Button size="sm" variant="outline" className="gap-1" onClick={() => resend(m)} title="Send a new invitation email (the old link stops working)">
+                        <Mail className="h-3.5 w-3.5" /> Resend invite
+                      </Button>
+                    )}
                     {m.status === 'suspended' ? (
                       <Button size="sm" variant="outline" onClick={() => run(() => platform(`/organizations/${id}/members/${m.id}`, { method: 'PATCH', body: { status: 'active' } }))}>
                         Restore
@@ -247,6 +270,7 @@ export default function OrganizationDetail() {
         </Table>
       </div>
       <Confirm state={confirm} onClose={() => setConfirm(null)} />
+      <InviteResults invites={invites} onClose={closeInvites} />
     </div>
   );
 }

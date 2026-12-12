@@ -272,6 +272,102 @@ Deno.test({
       assertEquals(inv2.status, 403);
     });
 
+    await t.step('invitations: email + link; only the invited person can accept; resend, expiry', async () => {
+      const { outbox } = await import('../src/email.ts');
+      const tokenOf = (link: string) => link.split('/invite/')[1];
+      const viaInvite = async (b: Browser, token: string, login: { sub: string; email: string }) => {
+        const start = await b.fetch(`${APP}/api/auth/login?invite=${token}`);
+        assertEquals(start.status, 302);
+        const auth = new URL(start.headers.get('location')!);
+        assertEquals(auth.searchParams.get('login_hint'), 'ivy@example.com');
+        const code = appIdp.issueCode(login as any, auth.searchParams.get('nonce')!);
+        return b.fetch(`${APP}/api/auth/callback?code=${code}&state=${auth.searchParams.get('state')}`);
+      };
+
+      // super admin creates an organisation with an owner: one email, one link
+      const before = outbox.length;
+      const r = await root.json(`${ADMIN}/api/platform/organizations`, { name: 'Org <Three> & Co', slug: 'three', owners: ['Ivy@Example.com'] });
+      assertEquals(r.status, 201);
+      const created = await r.json();
+      const orgC = created.organization.id;
+      assertEquals(created.invites.length, 1);
+      assertEquals(created.invites[0].email_sent, true);
+      assertMatch(created.invites[0].invite_link, /^http:\/\/app\.test\/invite\/[A-Za-z0-9_-]{43}$/);
+      const token = tokenOf(created.invites[0].invite_link);
+      assertEquals(outbox.length, before + 1);
+      const mail = outbox[outbox.length - 1];
+      assertEquals(mail.to, 'Ivy@Example.com'.toLowerCase());
+      assertEquals(mail.subject, "[TEST] You're invited to join Org <Three> & Co on Missionmate");
+      assert(mail.html!.includes(created.invites[0].invite_link));
+      assert(mail.html!.includes('Org &lt;Three&gt; &amp; Co') && !mail.html!.includes('<Three>'));
+      assert(mail.text.includes(created.invites[0].invite_link) && mail.text.includes('an owner'));
+
+      // the link page learns only the organisation, the role and a masked email
+      const info = await (await root.fetch(`${APP}/api/public/invites/${token}`)).json();
+      assertEquals(info.state, 'valid');
+      assertEquals(info.organization.name, 'Org <Three> & Co');
+      assertEquals(info.role, 'owner');
+      assertEquals(info.email_hint, 'iv***@example.com');
+      assert(!JSON.stringify(info).includes('ivy@example.com'));
+      assertEquals((await (await root.fetch(`${APP}/api/public/invites/not-a-real-token`)).json()).state, 'not_found');
+      // the admin host does not serve it
+      assertEquals((await root.fetch(`${ADMIN}/api/public/invites/${token}`)).status, 404);
+
+      // someone else signs in from the link: they are signed in as themselves, nothing is accepted
+      const bob = new Browser();
+      const wrong = await viaInvite(bob, token, { sub: 'bob-sub', email: 'bob@example.com' });
+      assertEquals(wrong.headers.get('location'), `${APP}/?invite=wrong_account`);
+      const bobMe = await (await bob.fetch(`${APP}/api/me`)).json();
+      assert(!bobMe.organizations.some((o: any) => o.id === orgC));
+      assertEquals((await (await root.fetch(`${APP}/api/public/invites/${token}`)).json()).state, 'valid');
+
+      // the invited person accepts and lands in the organisation
+      const ivy = new Browser();
+      const ok = await viaInvite(ivy, token, { sub: 'ivy-sub', email: 'ivy@example.com' });
+      assertEquals(ok.headers.get('location'), `${APP}/?open=${orgC}`);
+      const ivyMe = await (await ivy.fetch(`${APP}/api/me`)).json();
+      assert(ivyMe.organizations.some((o: any) => o.id === orgC));
+      assertEquals(ivyMe.last_org_id, orgC);
+      assertEquals((await (await root.fetch(`${APP}/api/public/invites/${token}`)).json()).state, 'accepted');
+      assertEquals((await ivy.json(`${APP}/api/orgs/${orgC}/open`, {})).status, 200);
+      const ivyId = ivyMe.user.id;
+      const again = await root.json(`${ADMIN}/api/platform/organizations/${orgC}/members/${ivyId}/resend`, {});
+      assertEquals(again.status, 409);
+
+      // adding a member: link returned; resending too soon is refused; a new link replaces the old one
+      const add = await root.json(`${ADMIN}/api/platform/organizations/${orgC}/members`, { email: 'kim@example.com', role: 'admin' });
+      assertEquals(add.status, 201);
+      const added = await add.json();
+      const kimId = added.member.id;
+      const oldToken = tokenOf(added.invite_link);
+      assertEquals((await root.json(`${ADMIN}/api/platform/organizations/${orgC}/members/${kimId}/resend`, {})).status, 429);
+      await query(`update platform.invitations set created_at = now() - interval '2 minutes' where user_id = $1`, [kimId]);
+      const resent = await root.json(`${ADMIN}/api/platform/organizations/${orgC}/members/${kimId}/resend`, {});
+      assertEquals(resent.status, 200);
+      const newToken = tokenOf((await resent.json()).invite_link);
+      assert(newToken !== oldToken);
+      assertEquals((await (await root.fetch(`${APP}/api/public/invites/${oldToken}`)).json()).state, 'revoked');
+      assertEquals((await (await root.fetch(`${APP}/api/public/invites/${newToken}`)).json()).state, 'valid');
+
+      // expired links cannot start a sign-in; the link page explains instead
+      await query(`update platform.invitations set expires_at = now() - interval '1 minute' where user_id = $1`, [kimId]);
+      assertEquals((await (await root.fetch(`${APP}/api/public/invites/${newToken}`)).json()).state, 'expired');
+      const late = await new Browser().fetch(`${APP}/api/auth/login?invite=${newToken}`);
+      assertEquals(late.headers.get('location'), `${APP}/invite/${newToken}`);
+
+      // owners/admins inviting in the app send the same email, with their name, and get the link back
+      const jb = new Browser();
+      await signIn(jb, 'app', { sub: 'jan-sub', email: 'janidu@example.com' });
+      const n = outbox.length;
+      const inv = await jb.json(`${APP}/api/functions/adminUsers`, { action: 'invite', email: 'lee@example.com', role: 'admin' }, { org: orgA });
+      assertEquals(inv.status, 200);
+      const body = await inv.json();
+      assertEquals(body.email_sent, true);
+      assertMatch(body.invite_link, /^http:\/\/app\.test\/invite\//);
+      assertEquals(outbox.length, n + 1);
+      assert(outbox[outbox.length - 1].text.includes('has invited you to join Org One') && outbox[outbox.length - 1].text.includes('an admin'));
+    });
+
     await t.step('every server function file loads, and a real one runs', async () => {
       const slugs = [...(await knownSlugs())];
       assert(slugs.length >= 44, `found ${slugs.length}`);

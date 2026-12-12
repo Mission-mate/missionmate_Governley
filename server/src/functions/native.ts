@@ -11,7 +11,7 @@
  */
 import { asUser, transaction } from '../db.ts';
 import { addMember, MemberRole } from '../tenancy/provision.ts';
-import { invitationMail, sendMail } from '../email.ts';
+import { inviteAndSend } from '../invitations.ts';
 import { contextOf, createClientFromRequest } from './base44.ts';
 
 type Handler = (req: Request) => Promise<Response>;
@@ -42,10 +42,25 @@ const adminUsers: Handler = async (req) => {
           [String(body.email || '')],
         );
         if (existing.rows[0]?.is_owner && !isOwner) throw Object.assign(new Error('Only an owner can change an owner'), { status: 403 });
-        return addMember(c, ctx.org, { email: body.email, role, first_name: body.first_name, last_name: body.last_name });
+        const added = await addMember(c, ctx.org, { email: body.email, role, first_name: body.first_name, last_name: body.last_name });
+        const invite = await inviteAndSend(c, {
+          orgId: ctx.org.id,
+          orgName: ctx.org.name,
+          userId: added.user.id,
+          email: added.user.email,
+          role,
+          inviter: { type: 'user', id: ctx.user.id, name: me.full_name || me.email },
+        });
+        return { added, invite };
       });
-      await sendMail(invitationMail({ to: res.user.email, orgName: ctx.org.name, role, invitedBy: me.full_name || me.email }));
-      return Response.json({ ok: true, user_id: res.user.id, already_registered: !res.created });
+      const emailSent = await res.invite.send();
+      return Response.json({
+        ok: true,
+        user_id: res.added.user.id,
+        already_registered: !res.added.created,
+        email_sent: emailSent,
+        invite_link: res.invite.inv.link,
+      });
     } catch (e) {
       const status = (e as { status?: number }).status || 400;
       return Response.json({ error: (e as Error).message }, { status });

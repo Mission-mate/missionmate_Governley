@@ -6,6 +6,7 @@ import { authRoutes, sessionRoutes } from './routes/auth.ts';
 import { appRoutes } from './routes/app.ts';
 import { platformRoutes } from './routes/platform.ts';
 import { functionRoutes, publicFunctionRoutes } from './routes/functions.ts';
+import { inviteRoutes } from './routes/invites.ts';
 import { one } from './db.ts';
 
 /** Admin routes answer only on the admin panel's address, website routes only on the website's. */
@@ -50,6 +51,7 @@ export function buildApp() {
   app.use('/api/public/*', hostGuard('app'));
   app.route('/api/auth', authRoutes('app'));
   app.route('/api/session', sessionRoutes('app'));
+  app.route('/api/public/invites', inviteRoutes());
   app.route('/api/public', publicFunctionRoutes());
 
   app.use('/api/*', async (c, next) => {

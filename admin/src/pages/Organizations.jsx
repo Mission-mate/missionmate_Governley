@@ -29,7 +29,7 @@ function CreateOrganization({ open, onOpenChange, onCreated }) {
     setBusy(true);
     try {
       const res = await platform('/organizations', { method: 'POST', body: { name, slug, owners: emails(owners), admins: emails(admins) } });
-      onCreated(res.organization);
+      onCreated(res.organization, res.invites || []);
     } catch (err) {
       setError(err);
     } finally {
@@ -159,7 +159,7 @@ export default function Organizations() {
           </Table>
         </div>
       )}
-      <CreateOrganization open={creating} onOpenChange={setCreating} onCreated={(org) => navigate(`/organizations/${org.id}`)} />
+      <CreateOrganization open={creating} onOpenChange={setCreating} onCreated={(org, invites) => navigate(`/organizations/${org.id}`, { state: { invites } })} />
     </div>
   );
 }

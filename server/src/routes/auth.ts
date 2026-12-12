@@ -12,6 +12,7 @@ import { authorizeUrl, finishLogin, logoutUrl, randomToken, sha256, trustedEmail
 import { checkSession, clearCookie, createSession, readCookie, recordActivity, revokeSession, setCookie } from '../auth/sessions.ts';
 import { csrf, rateLimit, safeReturnTo } from '../security.ts';
 import { audit } from '../tenancy/provision.ts';
+import { acceptInvitation, invitationForLogin } from '../invitations.ts';
 
 const loginPage = (realm: Realm, error: string) => `${originFor(realm)}/login?error=${encodeURIComponent(error)}`;
 
@@ -81,17 +82,27 @@ export function authRoutes(realm: Realm) {
   // Start sign-in: remember state + PKCE verifier + nonce on the server, tied to this browser by a cookie.
   r.get('/login', rateLimit(`${realm}-login`, 30, 60_000), async (c) => {
     try {
+      let hint = c.req.query('login_hint');
+      // Started from an invitation link: fill in the invited email and remember the invitation.
+      let invitationId: string | null = null;
+      const inviteToken = realm === 'app' ? c.req.query('invite') : undefined;
+      if (inviteToken) {
+        const inv = await invitationForLogin(inviteToken);
+        // Expired, replaced or removed: the invitation page explains what happened.
+        if (!inv) return c.redirect(`${originFor('app')}/invite/${encodeURIComponent(inviteToken.slice(0, 64))}`, 302);
+        invitationId = inv.id;
+        hint = inv.email;
+      }
       const flowToken = randomToken(32);
       const state = randomToken(24);
       const nonce = randomToken(24);
       const verifier = randomToken(48);
       await query(
-        `insert into platform.auth_flows (id_hash, realm, state, nonce, code_verifier, return_to) values ($1, $2, $3, $4, $5, $6)`,
-        [await sha256(flowToken), realm, state, nonce, verifier, safeReturnTo(c.req.query('return_to'))],
+        `insert into platform.auth_flows (id_hash, realm, state, nonce, code_verifier, return_to, invitation_id) values ($1, $2, $3, $4, $5, $6, $7)`,
+        [await sha256(flowToken), realm, state, nonce, verifier, safeReturnTo(c.req.query('return_to')), invitationId],
       );
       // Lax (not Strict): the cookie must come back on the redirect from the Cognito page.
       setCookie(c, names.flow, flowToken, { maxAge: 600, sameSite: 'Lax' });
-      const hint = c.req.query('login_hint');
       return c.redirect(await authorizeUrl(realm, { state, nonce, codeVerifier: verifier, loginHint: hint && hint.length < 255 ? hint : undefined }), 302);
     } catch (e) {
       if (e instanceof HttpError) return c.redirect(loginPage(realm, e.code), 302);
@@ -117,15 +128,21 @@ export function authRoutes(realm: Realm) {
       }
       const login = await finishLogin(realm, { code, codeVerifier: flow.code_verifier, nonce: flow.nonce, startedAt: new Date(flow.created_at) });
       const meta = { ip: clientIp(c), userAgent: c.req.header('user-agent') || null };
+      let returnTo = flow.return_to || '/';
       if (realm === 'app') {
         const userId = await resolveAppUser(login);
         await createSession(c, 'app', { userId }, meta);
+        if (flow.invitation_id) {
+          // Only the invited person can accept; anyone else just ends up signed in to their own account.
+          const res = await transaction((t) => acceptInvitation(t, flow.invitation_id, userId));
+          returnTo = res.ok ? `/?open=${res.orgId}` : `/?invite=${res.reason}`;
+        }
       } else {
         const id = await resolveSuperAdmin(login);
         await createSession(c, 'admin', { superAdminId: id }, meta);
         await transaction((t) => audit(t, { type: 'super_admin', id, email: login.email }, 'super_admin.login', { ip: meta.ip }));
       }
-      return c.redirect(`${originFor(realm)}${flow.return_to || '/'}`, 302);
+      return c.redirect(`${originFor(realm)}${returnTo}`, 302);
     } catch (e) {
       if (e instanceof HttpError) return c.redirect(loginPage(realm, e.code), 302);
       console.error(`[auth:${realm}] callback failed`, e);

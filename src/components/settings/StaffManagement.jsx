@@ -49,12 +49,32 @@ export default function StaffManagement() {
 
   const selectedMember = members.find((m) => m.id === selectedId) || null;
 
+  // After an invitation: say whether the email went out; if not, offer the link to share by hand.
+  const reportInvite = (email, res) => {
+    if (res?.email_sent !== false) {
+      toast.success(`Invitation email sent to ${email}`);
+      return;
+    }
+    toast.warning(`${email} was added, but the email could not be sent. Copy the invitation link and send it yourself.`, {
+      duration: 20000,
+      action: res?.invite_link
+        ? {
+            label: 'Copy link',
+            onClick: () => navigator.clipboard?.writeText(res.invite_link).then(() => toast.success('Invitation link copied')),
+          }
+        : undefined,
+    });
+  };
+
+  const errorText = (e, fallback) => e?.response?.data?.error || e?.data?.error || e?.message || fallback;
+
   const addMutation = useMutation({
     mutationFn: (data) => base44.users.inviteUser(data.email, data.role || 'user', { first_name: data.first_name, last_name: data.last_name }),
-    onSuccess: () => {
+    onSuccess: (res, data) => {
       queryClient.invalidateQueries(['users']);
-      toast.success('Team member invited');
+      reportInvite(data.email, res);
     },
+    onError: (e) => toast.error(errorText(e, 'The invitation could not be sent')),
   });
 
   const updateMutation = useMutation({
@@ -85,11 +105,12 @@ export default function StaffManagement() {
   });
 
   const handleSendInvite = async (member) => {
+    const email = member.email || member.invited_email;
     try {
-      await base44.users.inviteUser(member.email || member.invited_email, member.role || 'user');
-      toast.success(`Invite sent to ${member.email || member.invited_email}`);
-    } catch {
-      toast.error('Failed to send invite');
+      const res = await base44.users.inviteUser(email, member.is_owner ? 'owner' : member.role || 'user');
+      reportInvite(email, res);
+    } catch (e) {
+      toast.error(errorText(e, 'Failed to send invite'));
     }
   };
 

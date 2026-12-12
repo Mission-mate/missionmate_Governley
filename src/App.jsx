@@ -74,6 +74,8 @@ import Home from '@/pages/Home';
 import PolicyManagement from '@/pages/modules/compliance/PolicyManagement';
 import PolicyDetail from '@/pages/modules/compliance/PolicyDetail';
 import PublicMembershipForm from '@/pages/PublicMembershipForm';
+import AcceptInvite from '@/pages/AcceptInvite';
+import InviteNotice from '@/components/InviteNotice';
 import Conversations from '@/pages/modules/Conversations';
 
 const AuthenticatedApp = () => {
@@ -84,6 +86,16 @@ const AuthenticatedApp = () => {
     return (
       <Routes>
         <Route path="/join/:orgSlug" element={<PublicMembershipForm />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
+  }
+
+  // Invitation link from an email (/invite/<token>) — works signed in or not.
+  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/invite/')) {
+    return (
+      <Routes>
+        <Route path="/invite/:token" element={<AcceptInvite />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     );
@@ -109,6 +121,7 @@ const AuthenticatedApp = () => {
   return (
     <>
     <IdleTimeout />
+    <InviteNotice />
     <Routes>
       {/* Auth routes */}
       <Route path="/login" element={<Login />} />

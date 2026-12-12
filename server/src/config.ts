@@ -69,6 +69,8 @@ export const config = {
   /** Email sending for invitations ("log" just prints them, for local development). */
   emailProvider: env('EMAIL_PROVIDER', 'log') as 'log' | 'ses' | 'resend',
   emailFrom: env('EMAIL_FROM', 'Missionmate <no-reply@example.com>'),
+  /** prod | dev | local — emails from anything but prod are marked as test emails. */
+  environment: env('MM_ENV', 'local'),
 };
 
 export const cookieNames: Record<Realm, { session: string; flow: string }> = {

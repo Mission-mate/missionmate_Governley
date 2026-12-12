@@ -15,7 +15,7 @@ import { requireSession } from './auth.ts';
 import type { SessionRow } from '../auth/sessions.ts';
 import { revokeAllForSuperAdmin, revokeAllForUser } from '../auth/sessions.ts';
 import { addMember, audit, createOrganization, MemberRole, normaliseEmail, orgById } from '../tenancy/provision.ts';
-import { invitationMail, sendMail } from '../email.ts';
+import { inviteAndSend, InviteRole } from '../invitations.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const uuid = (v: string) => {
@@ -118,11 +118,25 @@ export function platformRoutes() {
       actor,
       clientIp(c),
     );
+    // One invitation email per owner/admin; the links are also returned, so the super admin can
+    // share one by hand if an email does not arrive.
+    const invites: { email: string; role: InviteRole; email_sent: boolean; invite_link: string }[] = [];
     for (const m of res.members) {
-      await sendMail(invitationMail({ to: m.user.email, orgName: res.organization.name, role: m.member.is_owner ? 'owner' : m.member.role }));
+      const role: InviteRole = m.member.is_owner ? 'owner' : m.member.role === 'admin' ? 'admin' : 'user';
+      const { inv, send } = await transaction((t) =>
+        inviteAndSend(t, {
+          orgId: res.organization.id,
+          orgName: res.organization.name,
+          userId: m.user.id,
+          email: m.user.email,
+          role,
+          inviter: { type: 'super_admin', id: actor.id },
+        })
+      );
+      invites.push({ email: m.user.email, role, email_sent: await send(), invite_link: inv.link });
     }
     const { schema_name: _s, ...org } = res.organization;
-    return c.json({ organization: org }, 201);
+    return c.json({ organization: org, invites }, 201);
   }));
 
   r.get('/organizations/:id', wrap(async (c) => {
@@ -187,10 +201,52 @@ export function platformRoutes() {
       const org = await orgById(t, id);
       if (org.status !== 'active' && org.status !== 'suspended') throw new HttpError(409, 'bad_state', `The organisation is ${org.status}`);
       const added = await addMember(t, org, { email: body.email, role, first_name: body.first_name, last_name: body.last_name });
-      return { org, added };
+      const invite = await inviteAndSend(t, {
+        orgId: org.id,
+        orgName: org.name,
+        userId: added.user.id,
+        email: added.user.email,
+        role: role === 'owner' ? 'owner' : role === 'admin' ? 'admin' : 'user',
+        inviter: { type: 'super_admin', id: actor.id },
+      });
+      return { org, added, invite };
     });
-    await sendMail(invitationMail({ to: res.added.user.email, orgName: res.org.name, role }));
-    return c.json({ member: { id: res.added.user.id, email: res.added.user.email, role, status: res.added.member.status } }, 201);
+    const emailSent = await res.invite.send();
+    return c.json({
+      member: { id: res.added.user.id, email: res.added.user.email, role, status: res.added.member.status },
+      email_sent: emailSent,
+      invite_link: res.invite.inv.link,
+    }, 201);
+  }));
+
+  // A new invitation link + email for someone who has not joined yet (the old link stops working).
+  r.post('/organizations/:id/members/:userId/resend', wrap(async (c) => {
+    const id = uuid(c.req.param('id'));
+    const userId = uuid(c.req.param('userId'));
+    const actor = actorOf(c);
+    const res = await transaction(async (t) => {
+      const org = await orgById(t, id);
+      if (org.status !== 'active') throw new HttpError(409, 'bad_state', 'Invitations can only be sent for an active organisation');
+      const { rows } = await t.query(
+        `select m.role, m.status, u.email from platform.memberships m join platform.users u on u.id = m.user_id
+          where m.org_id = $1 and m.user_id = $2`,
+        [id, userId],
+      );
+      const m = rows[0];
+      if (!m) throw new HttpError(404, 'not_found', 'This person is not in the organisation');
+      if (m.status !== 'invited') throw new HttpError(409, 'already_joined', 'This person has already joined the organisation');
+      const invite = await inviteAndSend(t, {
+        orgId: org.id,
+        orgName: org.name,
+        userId,
+        email: m.email,
+        role: m.role === 'owner' ? 'owner' : m.role === 'admin' ? 'admin' : 'user',
+        inviter: { type: 'super_admin', id: actor.id },
+      });
+      await audit(t, actor, 'invitation.resent', { orgId: id, target: m.email, ip: clientIp(c) });
+      return invite;
+    });
+    return c.json({ email_sent: await res.send(), invite_link: res.inv.link });
   }));
 
   r.patch('/organizations/:id/members/:userId', wrap(async (c) => {

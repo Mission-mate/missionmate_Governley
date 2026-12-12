@@ -1,6 +1,8 @@
 import React from 'react';
 import { Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
 export function PageHeader({ title, subtitle, actions }) {
   return (
@@ -74,4 +76,57 @@ export function useLoad(fn, deps = []) {
     reload();
   }, [reload]);
   return { ...state, reload };
+}
+
+/**
+ * After inviting people: whether each email went out, and the invitation link to share by hand
+ * (useful while emails cannot be delivered, e.g. AWS email still in test mode).
+ */
+export function InviteResults({ invites, onClose }) {
+  const [copied, setCopied] = React.useState(null);
+  if (!invites?.length) return null;
+  const copy = async (link) => {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(link);
+    } catch {
+      window.prompt('Copy the invitation link:', link);
+    }
+  };
+  const failed = invites.some((i) => i.email_sent === false);
+  return (
+    <Dialog open onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{failed ? 'Invitations created' : invites.length > 1 ? 'Invitation emails sent' : 'Invitation email sent'}</DialogTitle>
+          <DialogDescription>
+            {failed
+              ? 'Some emails could not be sent. Copy the link and send it to the person yourself. Links work for 7 days and only for the invited email address.'
+              : 'Each person gets an email with a link to join. Links work for 7 days and only for the invited email address.'}
+          </DialogDescription>
+        </DialogHeader>
+        <ul className="space-y-2">
+          {invites.map((i) => (
+            <li key={i.email} className="flex items-center justify-between gap-3 rounded-md border p-3 text-sm">
+              <div className="min-w-0">
+                <div className="truncate font-medium text-foreground">{i.email}</div>
+                <div className={`text-xs ${i.email_sent === false ? 'text-destructive' : 'text-muted-foreground'}`}>
+                  {i.email_sent === false ? 'Email not sent' : 'Email sent'}
+                  {i.role ? ` · ${i.role}` : ''}
+                </div>
+              </div>
+              {i.invite_link && (
+                <Button size="sm" variant="outline" onClick={() => copy(i.invite_link)}>
+                  {copied === i.invite_link ? 'Copied' : 'Copy link'}
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+        <DialogFooter>
+          <Button onClick={onClose}>Done</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
