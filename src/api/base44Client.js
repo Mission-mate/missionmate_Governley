@@ -1,16 +1,3 @@
-/**
- * Drop-in replacement for the Base44 SDK client, now talking to the Missionmate API on AWS.
- *
- * Every screen imports `base44` from here exactly as before:
- *   base44.entities.<Name>.*          -> POST /api/entities/<Name>/<method>   (current organisation)
- *   base44.auth.*                     -> /api/auth/* (Cognito sign-in page) and /api/org/me
- *   base44.functions.invoke(name, …)  -> POST /api/functions/<name>           (current organisation)
- *   base44.integrations.Core.*        -> server functions (files move to S3 in the next step)
- *   base44.users.inviteUser(…)        -> adminUsers function (adds the person to this organisation)
- *
- * Sign-in, registration and password reset happen on the Cognito sign-in page. This app never
- * handles passwords.
- */
 import { Base44Error, normalizeRecord } from '@b44/entities.js';
 import { SCHEMA } from '@b44/schema.generated.js';
 import { api, getCurrentOrg, goToLogin, publicOrgSlug, setCurrentOrg } from './apiClient';
