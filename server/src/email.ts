@@ -2,10 +2,8 @@
  * Sending emails (invitations: see invitations.ts and emails/invitation.ts).
  * EMAIL_PROVIDER = ses | resend | log   (log = print to the server log, for local development)
  */
-import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import { config } from './config.ts';
-
-let ses: SESv2Client | null = null;
+import { sesSendEmail } from './aws.ts';
 
 export interface Mail {
   to: string;
@@ -20,19 +18,8 @@ export const outbox: Mail[] = [];
 export async function sendMail(m: Mail) {
   try {
     if (config.emailProvider === 'ses') {
-      ses ??= new SESv2Client({}); // region and credentials come from the ECS task role
-      await ses.send(
-        new SendEmailCommand({
-          FromEmailAddress: config.emailFrom,
-          Destination: { ToAddresses: [m.to] },
-          Content: {
-            Simple: {
-              Subject: { Data: m.subject, Charset: 'UTF-8' },
-              Body: { Text: { Data: m.text, Charset: 'UTF-8' }, ...(m.html ? { Html: { Data: m.html, Charset: 'UTF-8' } } : {}) },
-            },
-          },
-        }),
-      );
+      // Signed with the ECS task role; the role may only send from the Missionmate domain.
+      await sesSendEmail({ from: config.emailFrom, to: m.to, subject: m.subject, text: m.text, html: m.html });
       return true;
     }
     if (config.emailProvider === 'resend') {
@@ -42,7 +29,8 @@ export async function sendMail(m: Mail) {
         body: JSON.stringify({ from: config.emailFrom, to: [m.to], subject: m.subject, text: m.text, html: m.html }),
         signal: AbortSignal.timeout(10_000),
       });
-      return res.ok;
+      if (!res.ok) throw new Error(`Resend ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      return true;
     }
     console.log(`[email] to=${m.to} subject=${JSON.stringify(m.subject)}\n${m.text}`);
     outbox.push(m);

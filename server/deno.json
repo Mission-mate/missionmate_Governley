@@ -13,7 +13,6 @@
     "pg": "npm:pg@8.16.0",
     "jose": "npm:jose@5.10.0",
     "../supabase/functions/_shared/base44.ts": "./src/functions/base44.ts",
-    "@aws-sdk/client-sesv2": "npm:@aws-sdk/client-sesv2@3"
   },
   "compilerOptions": {
     "strict": true,
