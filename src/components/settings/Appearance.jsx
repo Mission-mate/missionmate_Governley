@@ -1,4 +1,5 @@
 import React from 'react';
+import ThemeSection from './appearance/ThemeSection';
 
 export default function Appearance() {
   return (
@@ -8,6 +9,8 @@ export default function Appearance() {
       <p className="text-sm text-muted-foreground mb-6">
         Manage how your workspace looks.
       </p>
+
+      <ThemeSection />
     </div>
   );
 }
