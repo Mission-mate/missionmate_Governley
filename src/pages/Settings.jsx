@@ -7,6 +7,7 @@ import MyProfile from '@/components/settings/MyProfile';
 import OrganisationProfile from '@/components/settings/OrganisationProfile';
 import StaffManagement from '@/components/settings/StaffManagement';
 import Customisation from '@/components/settings/Customisation';
+import Appearance from '@/components/settings/Appearance';
 import CustomFields from '@/components/settings/CustomFields';
 import TagsManagement from '@/components/settings/tags/TagsManagement';
 import IntegrationsSettings from '@/components/settings/IntegrationsSettings';
@@ -19,6 +20,7 @@ const settingsNav = [
   { id: 'profile', label: 'Organisation Profile' },
   { id: 'staff', label: 'Team Management' },
   { id: 'customisation', label: 'Customisation' },
+  { id: 'appearance', label: 'Appearance' },
   { id: 'custom-fields', label: 'Custom Fields' },
   { id: 'tags', label: 'Tags' },
   { id: 'integrations', label: 'Integrations', adminOnly: true },
@@ -93,6 +95,7 @@ export default function Settings() {
             {activeTab === 'profile' && <OrganisationProfile />}
             {activeTab === 'staff' && <StaffManagement />}
             {activeTab === 'customisation' && <Customisation />}
+            {activeTab === 'appearance' && <Appearance />}
             {activeTab === 'custom-fields' && <CustomFields />}
             {activeTab === 'tags' && <TagsManagement />}
             {activeTab === 'integrations' && isAdminOrOwner && <IntegrationsSettings />}
